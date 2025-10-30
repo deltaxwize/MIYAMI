@@ -22,6 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+import asyncio
+
 from asyncio import gather
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -31,6 +33,7 @@ from random import randint
 from re import findall, search
 from re import sub as re_sub
 from sys import executable
+from typing import Dict
 
 import aiofiles
 import speedtest
@@ -56,43 +59,42 @@ def generate_captcha():
         return chr(randint(65, 90))
 
     def rndColor():
-        return randint(64, 255), randint(64, 255), randint(64, 255)
+        return (randint(64, 255), randint(64, 255), randint(64, 255))
 
     def rndColor2():
-        return randint(32, 127), randint(32, 127), randint(32, 127)
+        return (randint(32, 127), randint(32, 127), randint(32, 127))
 
-    # Generate a 4 letter word
-    def gen_wrong_answer():
-        word = ""
-        for _ in range(4):
-            word += gen_letter()
-        return word
+    wrong_answers = [
+        "".join(gen_letter() for _ in range(4)) for _ in range(8)
+    ]
 
-    # Generate 8 wrong captcha answers
-    wrong_answers = []
-    for _ in range(8):
-        wrong_answers.append(gen_wrong_answer())
-
-    width = 80 * 4
-    height = 100
+    width, height = 320, 100
     correct_answer = ""
     font = ImageFont.truetype("assets/arial.ttf", 55)
-    file = f"assets/{randint(1000, 9999)}.jpg"
+
+    # White background
     image = Image.new("RGB", (width, height), (255, 255, 255))
     draw = ImageDraw.Draw(image)
 
-    # Draw random points on image
-    for x in range(width):
-        for y in range(height):
-            draw.point((x, y), fill=rndColor())
+    # Noise (draw random lines instead of painting every pixel)
+    for _ in range(120):
+        x1, y1 = randint(0, width), randint(0, height)
+        x2, y2 = randint(0, width), randint(0, height)
+        draw.line((x1, y1, x2, y2), fill=rndColor(), width=1)
 
+    # Text
     for t in range(4):
         letter = gen_letter()
         correct_answer += letter
         draw.text((60 * t + 50, 15), letter, font=font, fill=rndColor2())
+
     image = image.filter(ImageFilter.BLUR)
-    image.save(file, "jpeg")
-    return [file, correct_answer, wrong_answers]
+    
+    buf = BytesIO() # on memory
+    image.save(buf, "JPEG")
+    buf.name = "captcha.jpg"
+    buf.seek(0)
+    return [buf, correct_answer, wrong_answers]
 
 
 def test_speedtest():
@@ -379,23 +381,27 @@ async def get_data_and_name(replied_message, message):
     return data, name
 
 
-async def get_user_id_and_usernames(client) -> dict:
-    with client.storage.conn:
-        query = """
-        SELECT usernames.id, usernames.username
-        FROM usernames
-        WHERE usernames.id IN (
-            SELECT peers.id
-            FROM peers
-            WHERE peers.type IN ("user", "bot") AND username IS NOT NULL
-        )
-        """
-        result = client.storage.conn.execute(query).fetchall()
+async def get_specific_usernames(client, user_ids: list) -> Dict[int, str]:
+    def _fetch_users():
+        ids_str = ','.join(str(uid) for uid in user_ids)
 
-    users_ = {}
-    for row in result:
-        user_id = row[0]
-        username = row[1]
-        users_[user_id] = username
+        with client.storage.conn:
+            query = f"""
+            SELECT usernames.id, usernames.username
+            FROM usernames
+            WHERE usernames.id IN ({ids_str})
+            AND username IS NOT NULL
+            """
+            result = client.storage.conn.execute(query).fetchall()
 
-    return users_
+        users_ = {}
+        for row in result:
+            users_[row[0]] = row[1]
+        return users_
+
+    try:
+        users = await asyncio.to_thread(_fetch_users)
+        return users
+    except Exception as e:
+        print(f"Error fetching users: {e}")
+        return {}
